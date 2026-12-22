@@ -17,7 +17,7 @@ SYMBOLS = {"done": "OK  ", "failed": "FAIL", "info": "--  ", "error": "FAIL"}
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="offboard",
-        description="Offboard a person across Okta, Google Workspace, Slack and Atlassian.",
+        description="Offboard a person across Okta, Google Workspace, Slack, Atlassian and GitHub.",
     )
     p.add_argument("email", help="the person's work email")
     p.add_argument("--transfer-to", metavar="EMAIL", help="who receives their Google Drive files")

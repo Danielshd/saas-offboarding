@@ -1,3 +1,4 @@
+import json
 from unittest.mock import MagicMock
 
 import httplib2
@@ -8,6 +9,8 @@ from googleapiclient.errors import HttpError
 
 from offboard.steps import OffboardError, Person, Problem
 from offboard.systems.atlassian import API_URL, Atlassian
+from offboard.systems.github import API_URL as GH_API
+from offboard.systems.github import GitHub
 from offboard.systems.google import SCOPES, GoogleWorkspace
 from offboard.systems.okta import Okta
 from offboard.systems.slack import SCIM_URL, Slack
@@ -290,3 +293,108 @@ def test_google_does_not_submit_a_second_drive_transfer():
     steps = gw.plan(DANA)
     assert descriptions(steps)[-1] == ("Drive transfer already requested", False)
     transfer.transfers.return_value.list.assert_called_with(oldOwnerUserId="111")
+
+
+# --- GitHub ----------------------------------------------------------------------------
+
+GH_ORG = "acme"
+
+
+def github_identities(*nodes, sso=True):
+    provider = {"externalIdentities": {"nodes": list(nodes)}} if sso else None
+    return httpx.Response(200, json={"data": {"organization": {"samlIdentityProvider": provider}}})
+
+
+def identity(email, login="dana-gh"):
+    return {"samlIdentity": {"nameId": email}, "user": {"login": login} if login else None}
+
+
+@respx.mock
+def test_github_member_found_through_sso_is_removed_from_the_org():
+    graphql = respx.post(f"{GH_API}/graphql").mock(
+        return_value=github_identities(identity("Dana@Example.com"))
+    )
+    respx.get(f"{GH_API}/orgs/acme/memberships/dana-gh").mock(
+        return_value=httpx.Response(200, json={"role": "member", "state": "active"})
+    )
+    remove = respx.delete(f"{GH_API}/orgs/acme/memberships/dana-gh").mock(return_value=httpx.Response(204))
+    steps = GitHub(GH_ORG, "t").plan(DANA)
+    assert descriptions(steps) == [
+        ("Remove dana-gh from acme (ends team and private repository access)", True)
+    ]
+    steps[0].run()
+    assert remove.called
+    variables = json.loads(graphql.calls[0].request.content)["variables"]
+    assert variables == {"org": "acme", "email": "dana@example.com"}
+
+
+@respx.mock
+def test_github_owner_is_labelled_in_the_plan():
+    respx.post(f"{GH_API}/graphql").mock(return_value=github_identities(identity("dana@example.com")))
+    respx.get(f"{GH_API}/orgs/acme/memberships/dana-gh").mock(
+        return_value=httpx.Response(200, json={"role": "admin", "state": "active"})
+    )
+    steps = GitHub(GH_ORG, "t").plan(DANA)
+    assert "(organization owner)" in steps[0].description
+
+
+@respx.mock
+def test_github_without_sso_is_a_problem_not_a_guess():
+    respx.post(f"{GH_API}/graphql").mock(return_value=github_identities(sso=False))
+    steps = GitHub(GH_ORG, "t").plan(DANA)
+    assert isinstance(steps[0], Problem)
+    assert "SAML SSO is not enabled" in steps[0].description
+
+
+@respx.mock
+def test_github_loose_or_duplicate_matches_are_not_touched():
+    respx.post(f"{GH_API}/graphql").mock(return_value=github_identities(identity("dana.other@example.com")))
+    assert isinstance(GitHub(GH_ORG, "t").plan(DANA)[0], Problem)
+
+    respx.post(f"{GH_API}/graphql").mock(
+        return_value=github_identities(identity("dana@example.com", "a"), identity("dana@example.com", "b"))
+    )
+    assert isinstance(GitHub(GH_ORG, "t").plan(DANA)[0], Problem)
+
+
+@respx.mock
+def test_github_no_identity_unlinked_identity_and_non_member_need_nothing():
+    route = respx.post(f"{GH_API}/graphql")
+    route.mock(return_value=github_identities())
+    assert descriptions(GitHub(GH_ORG, "t").plan(DANA)) == [
+        ("No GitHub account linked to this email through SSO", False)
+    ]
+
+    route.mock(return_value=github_identities(identity("dana@example.com", login=None)))
+    assert not GitHub(GH_ORG, "t").plan(DANA)[0].is_action
+
+    route.mock(return_value=github_identities(identity("dana@example.com")))
+    respx.get(f"{GH_API}/orgs/acme/memberships/dana-gh").mock(return_value=httpx.Response(404))
+    assert descriptions(GitHub(GH_ORG, "t").plan(DANA)) == [("dana-gh is not a member of acme", False)]
+
+
+@respx.mock
+def test_github_graphql_errors_and_unknown_org_raise():
+    respx.post(f"{GH_API}/graphql").mock(
+        return_value=httpx.Response(200, json={"errors": [{"message": "Resource not accessible"}]})
+    )
+    with pytest.raises(OffboardError, match="Resource not accessible"):
+        GitHub(GH_ORG, "t").plan(DANA)
+
+    respx.post(f"{GH_API}/graphql").mock(
+        return_value=httpx.Response(200, json={"data": {"organization": None}})
+    )
+    with pytest.raises(OffboardError, match="not found"):
+        GitHub(GH_ORG, "t").plan(DANA)
+
+
+@respx.mock
+def test_github_failed_removal_raises():
+    respx.post(f"{GH_API}/graphql").mock(return_value=github_identities(identity("dana@example.com")))
+    respx.get(f"{GH_API}/orgs/acme/memberships/dana-gh").mock(
+        return_value=httpx.Response(200, json={"role": "member"})
+    )
+    respx.delete(f"{GH_API}/orgs/acme/memberships/dana-gh").mock(return_value=httpx.Response(403))
+    step = GitHub(GH_ORG, "t").plan(DANA)[0]
+    with pytest.raises(OffboardError, match="HTTP 403"):
+        step.run()

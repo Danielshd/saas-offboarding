@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 
 from .systems.atlassian import Atlassian
+from .systems.github import GitHub
 from .systems.google import GoogleWorkspace
 from .systems.okta import Okta
 from .systems.slack import Slack
 
 # Order matters: identity provider first, so SSO access to every app ends immediately.
-SYSTEM_KEYS = ["okta", "google", "slack", "atlassian"]
+SYSTEM_KEYS = ["okta", "google", "slack", "atlassian", "github"]
 
 REQUIRED = {
     "okta": ["OKTA_ORG_URL", "OKTA_API_TOKEN"],
     "google": ["GOOGLE_CREDENTIALS_FILE", "GOOGLE_ADMIN_EMAIL"],
     "slack": ["SLACK_SCIM_TOKEN"],
     "atlassian": ["ATLASSIAN_ORG_ID", "ATLASSIAN_API_KEY"],
+    "github": ["GITHUB_ORG", "GITHUB_TOKEN"],
 }
-SECRETS = ["OKTA_API_TOKEN", "SLACK_SCIM_TOKEN", "ATLASSIAN_API_KEY"]
+SECRETS = ["OKTA_API_TOKEN", "SLACK_SCIM_TOKEN", "ATLASSIAN_API_KEY", "GITHUB_TOKEN"]
+GITHUB_ORG = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 
 
 class ConfigError(ValueError):
@@ -62,6 +66,7 @@ def build_systems(selected: list[str], env: Mapping[str, str] = os.environ) -> l
         ),
         "slack": lambda: Slack(clean(env, "SLACK_SCIM_TOKEN")),
         "atlassian": lambda: Atlassian(clean(env, "ATLASSIAN_ORG_ID"), clean(env, "ATLASSIAN_API_KEY")),
+        "github": lambda: GitHub(github_org(clean(env, "GITHUB_ORG")), clean(env, "GITHUB_TOKEN")),
     }
     return [builders[key]() for key in SYSTEM_KEYS if key in selected]
 
@@ -70,3 +75,10 @@ def https(url: str) -> str:
     if not url.startswith("https://"):
         raise ConfigError("OKTA_ORG_URL must start with https://")
     return url
+
+
+def github_org(name: str) -> str:
+    """The org name goes into API paths, so accept only what GitHub allows in a name."""
+    if not GITHUB_ORG.match(name):
+        raise ConfigError("GITHUB_ORG is not a valid GitHub organization name")
+    return name

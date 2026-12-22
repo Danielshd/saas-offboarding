@@ -4,7 +4,7 @@
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-A command-line tool that **offboards a person across Okta, Google Workspace, Slack and Atlassian** in one go. It shows the plan first, asks you to type the person's email to confirm, keeps going if one system fails, and writes every step to an audit log.
+A command-line tool that **offboards a person across Okta, Google Workspace, Slack, Atlassian and GitHub** in one go. It shows the plan first, asks you to type the person's email to confirm, keeps going if one system fails, and writes every step to an audit log.
 
 ```bash
 offboard dana@company.com --transfer-to manager@company.com             # plan only
@@ -31,6 +31,7 @@ This tool is built around fixing exactly those three problems: it plans from the
 | **Google Workspace** | Sign out of all devices → suspend → transfer Drive files to the manager | Suspending keeps mail and files for handover and legal hold. Uses the Admin SDK Data Transfer API. |
 | **Slack** | Deactivate the account (SCIM API) | Messages are kept. Needs a Business+ or Enterprise plan. The account Slack returns must have the person's email, or nothing is touched. |
 | **Atlassian** | Deactivate the managed account (Jira, Confluence) | Frees the license, keeps content. Explains the 403 you get when the account is synced from your identity provider. |
+| **GitHub** | Remove from the organization | The GitHub username is not the work email, so the account is found through the organization's SAML SSO identity (NameID = work email). Removal ends team and private repository access; the personal account stays, and an owner can reinstate the person within three months. Without SAML SSO the step is flagged for a person instead of guessing. |
 
 Systems without credentials are skipped and say so. `--only okta,slack` limits the run. Configuration mistakes stop the run instead of quietly offboarding fewer systems: nothing configured, a system named in `--only` without credentials, or a half-configured system (for example a URL without a token) all exit with code `2`.
 
@@ -78,7 +79,7 @@ flowchart LR
     A["offboard EMAIL"] --> B["Plan<br/>each system reads the<br/>current state"]
     B --> C{"--execute and<br/>typed email matches?"}
     C -- no --> D["Show plan, change nothing"]
-    C -- yes --> E["Execute every action in order<br/>Okta → Google → Slack → Atlassian"]
+    C -- yes --> E["Execute every action in order<br/>Okta → Google → Slack → Atlassian → GitHub"]
     E --> F["Audit log (JSONL)<br/>+ summary + exit code"]
 ```
 
@@ -109,7 +110,7 @@ Adding a system means adding one class with a `name` and a `plan()` method; the 
 | Technology | Why I chose it |
 | --- | --- |
 | **Python 3.11+** | Readable by admins; one small class per system. |
-| **httpx** | Okta, Slack SCIM and Atlassian are plain REST APIs; httpx gives timeouts and a clean client per system. |
+| **httpx** | Okta, Slack SCIM, Atlassian and GitHub are plain HTTP APIs (GitHub: one GraphQL query for the SSO identity, REST for membership); httpx gives timeouts and a clean client per system. |
 | **google-api-python-client + google-auth** | Google's official clients for the Admin SDK (Directory and Data Transfer), with a service account using domain-wide delegation. |
 | **dataclasses** | `Person`, `Step` and `Result` are simple, typed records that are easy to print, test and log. |
 | **pytest + respx + unittest.mock** | respx fakes the REST APIs; `MagicMock` fakes Google's client. Tests cover every system's decisions and the runner's "continue on failure" rule, with no real accounts. |
@@ -134,11 +135,12 @@ Least-privilege credentials for each system:
 | Google Workspace | `GOOGLE_CREDENTIALS_FILE`, `GOOGLE_ADMIN_EMAIL` | Service account with domain-wide delegation for `admin.directory.user`, `admin.directory.user.security` (sign-out) and `admin.datatransfer`, acting as an admin with user-management and data-transfer privileges. |
 | Slack | `SLACK_SCIM_TOKEN` | A token with the `admin` scope from an org owner or admin (SCIM API). |
 | Atlassian | `ATLASSIAN_ORG_ID`, `ATLASSIAN_API_KEY` | Organization API key from admin.atlassian.com. |
+| GitHub | `GITHUB_ORG`, `GITHUB_TOKEN` | Token of an organization owner: fine-grained with *Organization → Members: read and write*, or classic with `admin:org`. Reading SSO identities needs an owner. |
 
 ## Usage
 
 ```text
-offboard EMAIL [--transfer-to EMAIL] [--only okta,google,slack,atlassian]
+offboard EMAIL [--transfer-to EMAIL] [--only okta,google,slack,atlassian,github]
                [--execute] [--confirm EMAIL] [--audit-dir DIR]
 ```
 
@@ -164,13 +166,15 @@ offboard/
     ├── okta.py
     ├── google.py
     ├── slack.py
-    └── atlassian.py
+    ├── atlassian.py
+    └── github.py
 tests/
 ```
 
 ## Limitations and next steps
 
-- Covers four systems; GitHub, Zoom and an MDM (wipe or lock the laptop) are natural next steps.
+- Covers five systems; Zoom and an MDM (wipe or lock the laptop) are natural next steps.
+- GitHub matching needs SAML SSO with the work email as NameID. Organizations without SSO need a manual check of the member list.
 - Starts from an email; triggering it from the HR system's termination event would remove the manual step.
 - A "day 30" mode to deactivate or delete accounts after the retention period.
 - Returning the laptop: link to an asset inventory (see [it-asset-inventory](https://github.com/Danielshd/it-asset-inventory)) to open a hardware return task.

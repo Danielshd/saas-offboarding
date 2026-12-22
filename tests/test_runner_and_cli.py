@@ -113,6 +113,8 @@ ALL_VARS = [
     "SLACK_SCIM_TOKEN",
     "ATLASSIAN_ORG_ID",
     "ATLASSIAN_API_KEY",
+    "GITHUB_ORG",
+    "GITHUB_TOKEN",
 ]
 
 
@@ -185,6 +187,13 @@ def test_configured_and_build_systems():
     assert [s.name for s in build_systems(["slack", "okta"], env)] == ["Okta", "Slack"]  # fixed order
     with pytest.raises(ValueError, match="https"):
         build_systems(["okta"], {"OKTA_ORG_URL": "http://acme.okta.com", "OKTA_API_TOKEN": "t"})
+
+
+def test_github_config_is_built_last_and_org_name_is_checked():
+    env = {"GITHUB_ORG": "acme-corp", "GITHUB_TOKEN": "ghp_test", "SLACK_SCIM_TOKEN": "s"}
+    assert [s.name for s in build_systems(["github", "slack"], env)] == ["Slack", "GitHub"]
+    with pytest.raises(ValueError, match="GITHUB_ORG"):
+        build_systems(["github"], {"GITHUB_ORG": "acme/../users", "GITHUB_TOKEN": "t"})
 
 
 def test_dry_run_reports_unreadable_systems_with_exit_code_1():

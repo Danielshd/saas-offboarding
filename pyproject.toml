@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "saas-offboarding"
 version = "0.1.0"
-description = "Offboard a person across Okta, Google Workspace, Slack and Atlassian: dry run, typed confirmation, audit log"
+description = "Offboard a person across Okta, Google Workspace, Slack, Atlassian and GitHub: dry run, typed confirmation, audit log"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
